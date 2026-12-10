@@ -311,3 +311,53 @@ no markup residue.
 - Negative results need the same receipts as positive ones: `cached_tokens: 0`
   in usage plus flat-or-worse TTFT plus the arch-gate ERROR line together
   declare the primitive unsuitable — not just "it seemed slow."
+
+## 11. Arcane v1.5 native-server swap — prefix cache for real, 2026-12-10
+
+§10's measured negative was engine-version-bound, not primitive-bound. Upstream
+shipped `arcane-v1.3/1.4/1.5-universal` on 2026-12-10; v1.3+ replaced the
+Inkling-2-only file caches with **HostPrefixCache** — a per-graph pageable
+host-RAM prefix cache (0 B VRAM, 4 KiB pages, `B70_HOST_CACHE_MB` budget env,
+`B70_HOST_CACHE_MIN` admission floor, default 16 tokens) — and v1.4 productized
+the wire into the bundle's own stdlib-only OpenAI server
+(`serve/universal_server.py`) with native tool calling (dialect auto-detect:
+`chatml_qwen`/`gemma4`/`inkling2`/`lfm3`/`mistral_deepseek`), a built-in GGUF
+tokenizer (no tokhelper), `reasoning_content` delta splits, and
+`X-Arcane-Warning`/`--strict-params` edge-case surfacing.
+
+**Production swap (b70s GPU0 :8003, 2026-12-10):** relaunch script now runs
+the v1.5 native server (engine `arcane-v1.5-universal`, sha256-verified
+tarball) with `B70_HOST_CACHE_MB=4096`, `--slots 1`, `--kv q8_0`,
+`--mode balanced`, mtp left at engine default. Rollback:
+`~/bin/relaunch-arcane-gpu0.sh.bak-v12-20261210` (v1.2 + this wrapper).
+
+**Measured (same 22,334-token probe harness, before/after):**
+
+| metric | v1.2 + wrapper (before) | v1.5 native + cache (after) |
+|---|---|---|
+| cold prefill TTFT | ~12.0 s | 11.70 s |
+| identical replay TTFT | ~12.0 s (zero reuse) | **0.20 s** |
+| growing-prefix TTFT (agentic shape) | ~12.0 s | **0.24 s** |
+| `usage.cached_tokens` | 0 | **22334 / 22334 (100%)** |
+
+For chat-b70's ~44K-token stable prefix: ~19 s TTFT → sub-second on repeated
+calls. §10's `--prefix-cache` skip-R wiring is obsolete (the engine restores
+natively); the flag stays default-off and the code path is retained only for
+the wrapper-as-fallback configuration.
+
+**Slot ceiling (measured):** `--slots 8` and `--slots 2` both clamp
+`slot_ctx` 268288 → **2048** ("dense QSA wide limit") and force `mtp=0`.
+Maximum slot count retaining 262K context on qwen4exp = **1**. Multi-slot
+serving on this engine is short-context only.
+
+**Native tool-parser regression (adversarial third-dialect battery, 152 calls,
+identical corpus both sides):** native server **45 leaks (29.6%)** vs this
+wrapper **6 (3.9%)**; native partial-leaks = 0 (binary: clean parse or full
+miss). Miss classes are name-tag/marker variants (`nametag_after_marker`,
+`function_eq` after marker); standard hermes-dialect traffic parses clean
+(87/152 + model-behavior rows). The wrapper's parser is battle-hardened
+against exactly this corpus (§8), which is why it remains the documented
+fallback. Shared upstream (b70-optimization-lab) with the leak-class table.
+
+**Benchmarks (rerun on the swapped lane):** see §7 for the v1.2-era baseline
+conventions; v1.5 BFCL + terminal-bench results appended below when runs land.
