@@ -799,8 +799,34 @@ _QWEN4_XML_RE = _re.compile(r"<function=([^\>\s]+)\s*>(.*?)</function>", _re.S)
 _QWEN4_PARAM_RE = _re.compile(r"<parameter=([^\s\>]+)\s*>(.*?)</parameter>", _re.S)
 _QWEN4_MARKER_SCRUB_RE = _re.compile(r"<\|?/?tool_call\|?>")
 
+_QWEN4_NAMETAG_RE = _re.compile(r"^\s*([A-Za-z_]\w*)\s*>?\s*(.*)$", _re.S)
+_QWEN4_BAREPARAM_RE = _re.compile(r"<([A-Za-z_]\w*)\s*>(.*?)</\1\s*>", _re.S)
+
+def _qwen4_nametag_from_body(body: str):
+    """Third dialect: bare name tag (tolerating a trailing '>') with <param>v</param>
+    or <parameter=v> bodies. Requires tag-structure evidence so prose is not a false hit."""
+    m = _QWEN4_NAMETAG_RE.match(body or "")
+    if not m:
+        return None
+    name, rest = m.group(1), m.group(2)
+    args: dict[str, Any] = {}
+    for rx in (_QWEN4_PARAM_RE, _QWEN4_BAREPARAM_RE):
+        for p in rx.finditer(rest):
+            key = p.group(1).strip()
+            if key in ("parameter", "function"):
+                continue
+            raw = p.group(2).strip()
+            try:
+                args[key] = json.loads(raw)
+            except ValueError:
+                args[key] = raw
+    if not args and not (("</%s>" % name) in rest):
+        return None
+    return {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}
+
 def _qwen4_call_from_body(body: str):
-    """Parse one call block body: XML dialect (function/parameter tags) or JSON dialect."""
+    """Parse one call block body: XML dialect (function/parameter tags), name-tag
+    dialect, or JSON dialect."""
     m = _QWEN4_XML_RE.search(body)
     if m:
         args = {}
@@ -811,6 +837,9 @@ def _qwen4_call_from_body(body: str):
             except ValueError:
                 args[p.group(1).strip()] = raw
         return {"name": m.group(1).strip(), "arguments": json.dumps(args, ensure_ascii=False)}
+    nt = _qwen4_nametag_from_body(body)
+    if nt:
+        return nt
     try:
         obj = json.loads(_QWEN4_MARKER_SCRUB_RE.sub("", body))
     except ValueError:
@@ -822,18 +851,57 @@ def _qwen4_call_from_body(body: str):
         return {"name": str(obj["name"]), "arguments": arg}
     return None
 
+_QWEN4_OPEN_RE = _re.compile(r"<\|?tool_call\|?>")
+_QWEN4_LEAK_MARK_RE = _re.compile(r"<\|?/?tool_call\|?>|<function\s*=|<parameter\s*=|</\s*(function|parameter)\s*>")
+
+def _qwen4_journal_leak(raw: str) -> None:
+    """Append unparseable tool-call markup to the leak journal (env
+    QWEN4_LEAK_JOURNAL, default qwen4_leak_journal.jsonl in cwd). Never raises."""
+    if not raw or not _QWEN4_LEAK_MARK_RE.search(raw):
+        return
+    path = os.environ.get("QWEN4_LEAK_JOURNAL", "qwen4_leak_journal.jsonl")
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                 "raw": raw}, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
 def parse_qwen4_tool_calls(text: str) -> tuple[str, list[dict[str, Any]] | None]:
-    """Parse Qwen4 native call blocks (XML + JSON dialects) out of assistant text
-    -> (clean_content, openai tool_calls|None)."""
+    """Parse Qwen4 native call blocks (XML + name-tag + JSON dialects) out of
+    assistant text -> (clean_content, openai tool_calls|None). Unclosed markers
+    are captured to the next parsed block start or end of text."""
+    text = text or ""
     calls: list[dict[str, Any]] = []
-    for m in _QWEN4_CALL_RE.finditer(text or ""):
+    spans: list[tuple[int, int]] = []
+    for m in _QWEN4_CALL_RE.finditer(text):
         parsed = _qwen4_call_from_body(m.group(1))
         if parsed:
             calls.append({"id": f"call_{len(calls) + 1}", "type": "function",
                           "function": parsed})
+            spans.append(m.span())
+    for om in _QWEN4_OPEN_RE.finditer(text):
+        if any(s <= om.start() < e for s, e in spans):
+            continue
+        end = len(text)
+        for s, _e in spans:
+            if om.end() < s < end:
+                end = s
+        parsed = _qwen4_call_from_body(text[om.end():end])
+        if parsed:
+            calls.append({"id": f"call_{len(calls) + 1}", "type": "function",
+                          "function": parsed})
+            spans.append((om.start(), end))
     if not calls:
+        _qwen4_journal_leak(text)
         return text, None
-    return _QWEN4_CALL_RE.sub("", text or "").strip(), calls
+    out = text
+    for s, e in sorted(spans, reverse=True):
+        out = out[:s] + out[e:]
+    out = out.strip()
+    if _QWEN4_LEAK_MARK_RE.search(out):
+        _qwen4_journal_leak(out)
+    return out, calls
 
 _QWEN4_MARKERS = ('<tool_call>', '<|tool_call|>', '<|tool_call>', '<tool_call|>')
 _QWEN4_CLOSERS = ('<|im_end|>', '</tool_call>', '</tool_call|>', '</|tool_call|>', '</|tool_call>')

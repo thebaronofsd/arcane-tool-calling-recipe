@@ -1,9 +1,10 @@
 # Tool-Calling Recipe — Qwen4-35B-A3B GGUF on Arcane / `b70_engine`
 
 A working, benchmarked recipe for serving **Qwen4-35B-A3B** (UD-Q4_K_XL GGUF) through the
-Arcane universal `b70_engine` on a single B70 GPU, with **native tool calling that handles both
-the GGUF chat template's XML dialect and the model's JSON / pipe-delimited dialect** — plus the
-benchmark harnesses and raw results used to validate it.
+Arcane universal `b70_engine` on a single B70 GPU, with **native tool calling that handles the
+GGUF chat template's XML dialect, the model's JSON / pipe-delimited dialect, and the third
+name-tag dialect (fixed 2026-12-10, RECIPE.md §8)** — plus the benchmark harnesses and raw
+results used to validate it. Last updated: 2026-12-10.
 
 ---
 
@@ -13,6 +14,7 @@ benchmark harnesses and raw results used to validate it.
 |---|---|---|---|
 | **BFCL v1** (non-live, AST-parsed) | simple 58.2% name / 37.2% args · multiple 54.0 / 34.0 · parallel 34.5 / 25.5 · parallel_multiple 38.0 / 22.5 | none published for this model | 1,000 rows, temp 0. Scorer is an **approximation** of BFCL's official AST match (name-set + per-call args JSON equality). |
 | **Terminal-Bench** (`terminal-bench-core`, 80 tasks) | **33 / 80 = 41.25%** | model card cites **TB 4.1 = 21.2%** | ~2× the published rate. **Lower bound** — 32 of 47 unresolved tasks were `agent_timeout` under serialized `--slots 1` serving. |
+| **Third-dialect parser leaks** (152-call adversarial battery, live endpoint) | **6 → 0** (3.9% → 0% parser-attributable) | n/a | 2026-12-10 fix; grammar + regexes in RECIPE.md §8, verbatim leaks in `results/third-dialect-20261210/`. |
 
 > **No public Qwen4-35B-A3B BFCL entry exists.** The closest published anchor is
 > `Qwen3-30B-A3B-Instruct-2507 (FC)` at 85.77% Non-Live AST — a different, larger-context
@@ -78,6 +80,10 @@ In `universal_server.py` (the patched Arcane universal server):
 - **`_QWEN4_MARKER_SCRUB_RE`** — a scrub regex covering the eight open/close variants, applied
   before `json.loads` in the JSON branch, so duplicated / leaked open markers (observed on terse
   prompts) don't break argument parsing.
+- **Third dialect (2026-12-10)** — `_QWEN4_NAMETAG_RE` / `_QWEN4_BAREPARAM_RE` name-tag body
+  parser, `_QWEN4_OPEN_RE` unclosed-marker capture, span-based content removal (parsed calls
+  leave zero markup), and an OSError-safe leak journal (`$QWEN4_LEAK_JOURNAL`). Grammar,
+  regexes, before/after rates: RECIPE.md §8; verbatim leaks: `results/third-dialect-20261210/`.
 - **Injection guard** — the tools body is tokenized with `allow_special=False`, so injected schema
   text can never become a control token. The battery asserts this as a *security property*, not
   model temperament.

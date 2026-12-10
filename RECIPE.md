@@ -66,6 +66,10 @@ Output: OpenAI-style `tool_calls`, `finish_reason=tool_calls`.
    bodies, direct prose answers on tool-required cases) — count them as failures honestly;
    they are model format-adherence under quantization, not parser bugs. Same case can flip
    behavior across runs (non-determinism even at temperature 0 under continuous batching).
+6. Host-side tooling can drift from the repo: the b70s copy of `bfcl_harness.py` wrote its
+   results file to an absolute path (repo copy writes relative) and clobbered a prior
+   results file on 2026-12-10. Diff host tooling against the repo before running it on
+   shared hosts, and `cp -p` any results file you are about to run past.
 
 ## 7. Benchmark results
 
@@ -104,3 +108,34 @@ the `--slots 1` single-slot serving (serialized LLM calls, ~11.5 min median task
 
 Run stats: 2,745,030 input / 81,388 output tokens; max task wall 39.4 min; ~3.3 h at
 4-way concurrency. Smoke test (hello-world) passed before the full run.
+
+## 8. Third dialect (name-tag form) — fixed 2026-12-10
+
+A third emission shape leaked live (152-call adversarial battery, 6 leaks = 3.9%):
+bare function name as a name tag with stray `>`, params as bare pairs, unclosed
+markers. Verbatim shapes and full data: `results/third-dialect-20261210/`.
+Trigger note: all 6 leaks occurred WITHOUT "Do not answer in prose"
+(0/80 cells with that instruction leaked) — suspected correlation not reproduced.
+
+Parser additions (`universal_server.py`):
+- Grammar: `` then `<{name}>` body of `<{param}>{value}` and/or
+  `<parameter={param}>{value}` pairs; hybrid forms with `<function=>` inside are
+  absorbed by the existing XML branch. Accept iff args found or the name's own
+  closer appears (prose guard).
+- `_QWEN4_NAMETAG_RE` = ``^\s*([A-Za-z_]\w*)\s*>?\s*(.*)$`` (stray `>` tolerated);
+  `_QWEN4_BAREPARAM_RE` = ``<([A-Za-z_]\w*)\s*>(.*?)</\1\s*>``.
+- `_QWEN4_OPEN_RE` = ``<\|?tool_call\|?>`` — unclosed-marker capture: an open
+  marker not inside a parsed block is parsed to end-of-text, cut at the next
+  parsed block start so junk turns are never swallowed.
+- Span-based removal replaces `_QWEN4_CALL_RE.sub`: parsed spans excised in
+  reverse order ⇒ a parsed call leaves zero markup in `content`.
+- Leak journal `_qwen4_journal_leak`: unparseable markup or post-removal residue
+  appended to `$QWEN4_LEAK_JOURNAL` (default `qwen4_leak_journal.jsonl` in cwd);
+  OSError-safe, never swallows silently.
+
+Before/after, same 152-call matrix, live endpoint: leaks 6 → 0 (3.9% → 0%);
+clean_parsed 119 → 125; no_call_prose 27 → 27 (model behavior, untouched);
+errors 0 → 0. Tests: `test_third_dialect.py` T1–T8 (verbatim leaks, prose guard,
+contamination recovery, journal) + `test_dual_dialect.py` + `test_tools.py` green;
+parse-level gate over all 156 recorded emissions: 9/9 markup emissions fixed,
+147/147 clean emissions exact no-ops.
