@@ -30,3 +30,22 @@ server on `:8003`, `--ctx 268288 --kv q8 --mode balanced --slots 8`.
 - Model-card anchor: Terminal Bench 4.1 = 21.2% (Qwen4-35B-A3B, per official card chart).
 
 **Recipe + harness scripts** attached / in repo.
+---
+
+## Share 2: qwen4exp prefix-cache findings — issue #272 (2026-12-10)
+
+Filed against `steveseguin/b70-optimization-lab`: https://github.com/steveseguin/b70-optimization-lab/issues/272
+
+Measured on arcane-v1.2-universal, Qwen4-35B-A3B UD-Q4_K_XL, single-slot q8_0/mtp2:
+- `--cache-save/--cache-load` files are Inkling-2-only; qwen4exp refuses them at
+  startup (`ERROR: ... Inkling-2 options (this model's architecture is qwen4exp)`).
+- In-memory snapshots: only `Snapshot<Inkling2Graph>::take` exists in the binary;
+  qwen4exp never emits snapshot telemetry.
+- The serve pipe accepts bare `F` (no `R`) without `needs_reset`, but reports
+  `restored=0`, re-evaluates the full prompt, and is 1.5–2.6 s SLOWER on replay
+  (22,334-token prefix: 11.91→13.44 s identical, 11.94→14.49 s growing).
+- Questions filed: is Qwen4Graph restore planned; is the no-R slowdown expected
+  (stale VMM paged-KV pages) or fixable; should bare `F` be rejected with
+  `needs_reset` instead of silently re-evaluating.
+
+Full measurements + repro: RECIPE.md §10, commit `046a0db`.
