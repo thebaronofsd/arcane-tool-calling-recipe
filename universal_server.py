@@ -2353,7 +2353,7 @@ def make_http_handler(
                 return
             length = int(self.headers.get("Content-Length") or 0)
             req = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
-            max_tokens = int(512 if req.get("max_tokens") is None else req["max_tokens"])
+            max_tokens = int(8192 if req.get("max_tokens") is None else req["max_tokens"])
             stream = bool(req.get("stream", False))
             stream_opts = req.get("stream_options")
             include_usage = isinstance(stream_opts, dict) and bool(stream_opts.get("include_usage", False))

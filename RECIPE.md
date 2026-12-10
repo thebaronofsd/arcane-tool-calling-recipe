@@ -139,3 +139,51 @@ errors 0 → 0. Tests: `test_third_dialect.py` T1–T8 (verbatim leaks, prose gu
 contamination recovery, journal) + `test_dual_dialect.py` + `test_tools.py` green;
 parse-level gate over all 156 recorded emissions: 9/9 markup emissions fixed,
 147/147 clean emissions exact no-ops.
+
+## 9. The invisible 512-token output cap — fixed 2026-12-10
+
+**Symptom.** Agent sessions against this endpoint died in a loop: assistant turns
+ended after a few hundred visible tokens, the client injected "truncated by
+output length limit" nudges, and after 4 continuation retries the session gave
+up ("Response remained truncated after 4 continuation attempts"). Decode speed
+looked fine (~200 tok/s measured directly), so it masqueraded as a slow/stuck
+model. The failed turns also became self-mimicry contamination fuel: the model
+replayed its own truncated turn verbatim, freezing the loop further.
+
+**Root cause.** `do_POST` defaulted the output budget when the request omitted
+`max_tokens`:
+
+```python
+max_tokens = int(512 if req.get("max_tokens") is None else req["max_tokens"])
+```
+
+Not every OpenAI-compatible client sends `max_tokens`. A raw-packet capture of
+the real client request body (no tcpdump needed — AF_PACKET on the port) showed
+`reasoning_effort` and `stream` present, **no `max_tokens` at all** — every
+request silently ran on the 512 fallback. For a thinking model with
+`reasoning_effort: medium`, reasoning tokens are billed against the same
+budget: a trivial "count 1 to 700" completion needed **2,691** output tokens.
+512 amputated nearly every tool-call turn mid-call; the unclosed markup that
+produced is exactly the contamination class section 8 defends against.
+
+**Fix (shipped in this repo, line ~2356):**
+
+```python
+max_tokens = int(8192 if req.get("max_tokens") is None else req["max_tokens"])
+```
+
+8192 = comfortable headroom for reasoning + a full tool call, still ~3% of the
+262K context. Clients that send their own `max_tokens` are unaffected.
+
+**Verification.** No-`max_tokens` request asking for ~900 tokens of visible
+output: `completion_tokens: 2691`, `finish_reason: stop` — under the old
+default the same request died at 512.
+
+**Pitfalls learned:**
+- A client-side "output cap" config is decoration if the client never puts the
+  value on the wire — capture the request body, don't trust the config file.
+- When a thinking model seems "slow," check for truncation retrys before
+  touching anything else: `finish_reason=length` on short turns is the tell.
+- Server-side implicit defaults are foot-guns for reasoning models; make them
+  explicit and generous, bounded by context window, not by ancient llama.cpp
+  convention.
