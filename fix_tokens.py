@@ -6,9 +6,9 @@ intact. Variants mirror the prior session's regex <\\|?tool_call\\|?> (4 open,
 4 close) plus the <|im_end|> turn-terminator from the original single-dialect
 patch (apply_patch.py: _QWEN4_CALL_END).
 """
-import re
+import os, re
 
-PATH = "/home/thebaronofsd/.hermes/profiles/chat-strix/cache/scratch/arcane-tools/universal_server.py"
+PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "universal_server.py")
 
 TC = "tool_call"
 IE = "im_end"

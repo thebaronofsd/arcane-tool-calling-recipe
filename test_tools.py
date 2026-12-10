@@ -1,5 +1,5 @@
-import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("us", "/home/thebaronofsd/.hermes/profiles/chat-strix/cache/scratch/arcane-tools/universal_server.py")
+import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("us", os.path.join(os.path.dirname(os.path.abspath(__file__)), "universal_server.py"))
 us = importlib.util.module_from_spec(spec)
 sys.modules["us"] = us
 spec.loader.exec_module(us)

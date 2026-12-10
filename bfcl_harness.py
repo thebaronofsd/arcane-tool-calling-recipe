@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 URL = "http://127.0.0.1:8003/v1/chat/completions"
 H = {"Content-Type": "application/json"}
-ROWS_PATH = sys.argv[1] if len(sys.argv) > 1 else "/home/thebaronofsd/arcane-tools/bfcl_rows_all.json"
+ROWS_PATH = sys.argv[1] if len(sys.argv) > 1 else "bfcl_rows_all.json"
 WORKERS = int(sys.argv[2]) if len(sys.argv) > 2 else 6
 MAX_TOKENS = 512
 
@@ -98,9 +98,9 @@ def main():
         med = lats[len(lats) // 2] if lats else 0
         print(f"== {cfg}: n={n} errors={errs} name_acc={nm/n:.1%} args_acc={am/n:.1%} "
               f"both_acc={both/n:.1%} med_latency={med:.1f}s", flush=True)
-    with open("/home/thebaronofsd/arcane-tools/bfcl_results.json", "w") as f:
+    with open("bfcl_results.json", "w") as f:
         json.dump(results, f, indent=1)
-    print("WROTE /home/thebaronofsd/arcane-tools/bfcl_results.json")
+    print("WROTE bfcl_results.json")
 
 
 if __name__ == "__main__":

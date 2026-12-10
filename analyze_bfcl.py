@@ -3,7 +3,7 @@ import json
 import re
 from collections import Counter
 
-RUN1 = json.load(open("/home/thebaronofsd/arcane-tools/bfcl_results_run1.json"))
+RUN1 = json.load(open("results/bfcl_results_run1.json"))
 
 TOOLISH = re.compile(r"<\s*(tool_call|function_calls|invoke|function=)|\{\s*\"name\"\s*:", re.I)
 

@@ -24,7 +24,7 @@ MODEL = "openai/qwen4-35b-a3b"
 API_BASE = "http://127.0.0.1:8003/v1"
 
 harness = Harness(
-    output_path=Path("/home/thebaronofsd/arcane-tools/tb_runs"),
+    output_path=Path(os.environ.get("TB_OUTPUT_DIR", "tb_runs")),
     run_id=os.environ.get("TB_RUN_ID", "arcane-qwen4-8003"),
     agent_name=AgentName.TERMINUS_2,
     dataset_name=name,
@@ -53,7 +53,7 @@ summary = {
     "completion_rate_pct": round(100.0 * resolved / total, 1) if total else None,
     "per_task": {r.task_id: bool(r.is_resolved) for r in rows},
 }
-out = Path("/home/thebaronofsd/arcane-tools/tb_summary.json")
+out = Path(os.environ.get("TB_SUMMARY", "tb_summary.json"))
 out.write_text(json.dumps(summary, indent=2))
 print("TB_SUMMARY " + json.dumps({k: v for k, v in summary.items() if k != "per_task"}))
 print("WROTE " + str(out))
