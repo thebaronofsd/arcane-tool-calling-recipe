@@ -187,3 +187,127 @@ default the same request died at 512.
 - Server-side implicit defaults are foot-guns for reasoning models; make them
   explicit and generous, bounded by context window, not by ancient llama.cpp
   convention.
+
+## 10. Prefix-cache reuse wiring (`--prefix-cache`) — measured negative on qwen4exp, 2026-12-10
+
+**Goal.** The production agentic session re-sends a ~44K-token prompt on every
+model call with only new messages appended between calls; the wrapper re-prefills
+from zero each time (~1.9–2.3k tok/s → ~12–19 s TTFT). The engine help advertises
+`--cache-save / --cache-load <file>` (env `INK_CACHE_SAVE` / `INK_CACHE_LOAD`):
+"the state after the prompt; a prompt that starts with it reads only the rest;
+served: held for every fresh prompt." This section records the primitive's actual
+semantics, the measurement, and the shipped wrapper wiring.
+
+**Engine primitive semantics (arcane-v1.2-universal, from help text + binary
+strings + live probes):**
+- Cache files key on the exact token prefix: magic `INKN0002` (rejection string:
+  "not an Inkling-2 state"); retained positions are counted against
+  `INK_SNAP_MAX_MB`; telemetry: `cache: %zu positions saved to %s (%.1f MiB)`.
+- **Inkling-2 architectures only.** Live rejection on this lane's GGUF — the
+  engine exits before model load:
+  `ERROR: --vision / --cache-load / --cache-save are Inkling-2 options (this model's architecture is qwen4exp)`.
+- In-memory snapshots (`INK_SNAP`, `INK_SNAP_MIN`, `mtp_snapshot_save`) are
+  instantiated only for `Inkling2Graph` — the binary's sole
+  `ink_state::Snapshot<...>::take` symbol names `Inkling2Graph`. qwen4exp emits
+  no snapshot/PREFILL telemetry and reports `restored=0` in every `@@FED`.
+- The pipe protocol accepts a full `F <tokens>` with no preceding `R` (no
+  `needs_reset` error) — but the engine re-evaluates everything and reports
+  `restored=0`; the `restored=`/`eval=` accounting is the ground truth for
+  whether reuse happened.
+
+**Measured** (b70s GPU0, qwen4exp, q8_0 KV, slots 1, mtp 2; 22,334-token stable
+prefix; growing variant appends a turn = +34 tokens; TTFT to first content delta):
+
+| Request shape        | R path (prod, flag off) | skip-R (`--prefix-cache` on) |
+|----------------------|------------------------:|------------------------------:|
+| Cold                 | 12.00 s                 | 11.87 s                       |
+| Identical replay     | 11.91 s                 | **13.44 s (+1.5 s)**          |
+| Growing prefix       | 11.94 s                 | **14.49 s (+2.6 s)**          |
+| `cached_tokens` (usage) | 0                   | 0                             |
+
+Skipping `R` yields **zero** prefill saving and adds 1.5–2.6 s overhead (the
+retained stale state interferes). The file-based primitive does not start at all
+on this architecture. Verdict: the engine's prefix-reuse primitive is **unsuitable
+for qwen4exp on arcane-v1.2** — the wrapper wiring ships default-off as a tested
+hook for a future engine wave that adds qwen4exp restore.
+
+**VRAM cost of retained states** (estimate from engine-logged GGUF config
+L=41, H=16/2 → 2 KV heads, HD=256, q8_0 ≈ 1.0625 B/elem): ≈ 44.7 KiB/token →
+~1.9 GiB for a 44K-token prefix, ~11.4 GiB for the full 262K context. The engine
+uses VMM paged KV (`reserved=2904 MiB VA, physical=0` at load, 2 MiB pages
+allocated on demand), so a retained prefix costs physical pages proportional to
+its length, not the full context. File-based held positions are additionally
+capped by `INK_SNAP_MAX_MB`.
+
+**How to enable:** `--prefix-cache` on the wrapper (single-slot only).
+Semantics: skip the engine's `R` reset iff (a) the previous step on this worker
+completed cleanly and (b) the new prompt's tokens start with the previous
+prompt's tokens; any mismatch, cancel, or engine error falls back to the full
+`R`+`F`+`G` path. `prefix_skips` counter on the worker tracks usage. Production
+relaunch script does NOT pass the flag (default off) until a re-measurement
+justifies flipping it.
+
+**Wrapper diff (shipped in this repo's `universal_server.py`; deployed on b70s
+as `~/arcane-tools/universal_server_tools.py`):**
+
+```diff
+@@ class EngineWorker:
+     def generate_with_reason(self, prompt_ids, max_tokens, stop_ids, on_token, ...):
++        skip_r = (
++            self.prefix_cache
++            and self._state_clean
++            and len(prompt_ids) >= len(self._last_prompt)
++            and prompt_ids[: len(self._last_prompt)] == self._last_prompt
++        )
+         req_wire = (
+-            "R\nF "
++            ("" if skip_r else "R\n") + "F "
+             + " ".join(str(t) for t in prompt_ids)
+             + f"\nG {max_tokens}" ...
+         ).encode("ascii")
+         with self.lock:
++            self._state_clean = False
+             self._write_all(req_wire)
+-            ok = ...; if ok != "@@OK": raise ...
+-            fed = ...
++            first = self._readline_bytes()...
++            if skip_r:
++                ok = fed = first  # no R sent: the first reply is the @@FED line
++            else:
++                ok = first
++                if ok != "@@OK": raise RuntimeError(f"b70_engine reset failed: {ok!r}")
++                fed = self._readline_bytes()...
+             if not fed.startswith("@@FED"): ...
++            if skip_r:
++                self.prefix_skips += 1
+@@ completion path:
+             finish_reason = "stop" if saw_eos else (...)
++            self._last_prompt = list(prompt_ids)
++            self._state_clean = True
+             return gen_n, finish_reason
+```
+
+Plumbing: `--prefix-cache` argparse flag → `_spawn_replicas(prefix_cache=...)` →
+`EngineWorker(prefix_cache=...)`; state fields `_state_clean` / `_last_prompt`
+initialized in `__init__`.
+
+**Regression gates run (all green, 2026-12-10):** parse-level gate over 308
+recorded emissions (6 leak rows parsed with zero residue, 302 clean rows exact
+no-ops, 0 regressions); dual-dialect and third-dialect suites pass; live parity
+— post-patch R-path TTFT identical to pre-patch (11.90–12.03 s vs 11.91–12.00 s
+on the same 22K-token shapes); tool round-trip returns clean `tool_calls` with
+no markup residue.
+
+**Pitfalls learned:**
+- A fuzzy patcher silently mangled `str(t) for t in ids` into
+  `str(t for t in ids)` — the pipe wire became the space-joined characters of a
+  generator repr (`< g e n e r a t o r ...`) and the engine rejected every F
+  with `token '<' is not an integer`. Read back wire-formatting patches
+  byte-exact (`sed -n` / `cat -A`) before restarting a serving lane; a debug
+  print of the first wire bytes localizes this class in one cycle.
+- "The engine exposes flag X in --help" ≠ "the engine supports flag X on this
+  architecture." The help lists the cache flags under the Inkling-2 section and
+  the binary carries an explicit arch gate; one live launch attempt proves it.
+- Negative results need the same receipts as positive ones: `cached_tokens: 0`
+  in usage plus flat-or-worse TTFT plus the arch-gate ERROR line together
+  declare the primitive unsuitable — not just "it seemed slow."

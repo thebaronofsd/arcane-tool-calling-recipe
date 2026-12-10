@@ -19,7 +19,7 @@ MARK = us._QWEN4_LEAK_MARK_RE
 
 DIR = os.path.join(HERE, "results", "third-dialect-20261210")
 rows = []
-for fn in ("battery_before.jsonl", "probe_live_20261210.jsonl"):
+for fn in ("battery_before.jsonl", "battery_after.jsonl", "probe_live_after_20261210.jsonl"):
     p = os.path.join(DIR, fn)
     for line in open(p):
         r = json.loads(line)

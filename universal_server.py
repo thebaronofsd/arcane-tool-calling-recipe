@@ -1288,6 +1288,7 @@ class EngineWorker:
         draft: str = "",
         vision: str = "",
         mtp_weights: str | None = None,
+        prefix_cache: bool = False,
     ):
         if mtp < -1 or mtp > 7:
             raise ValueError(f"Invalid --mtp {mtp}; expected -1 (auto) or 0..7")
@@ -1384,6 +1385,13 @@ class EngineWorker:
         self.vision = vision
         self.dflash_spec = dflash_spec if (dflash or draft) else 0
         self.spec_kind = "dflash2" if (dflash or draft) else ("mtp" if mtp > 0 else "none")
+        # Prefix-cache state (single-slot only): the engine keeps the slot KV after a
+        # completed step; a later prompt that starts with the last one can skip R and
+        # let the engine restore the prefix (restored= in the @@FED reply).
+        self.prefix_cache = bool(prefix_cache)
+        self._state_clean = False
+        self._last_prompt: list[int] = []
+        self.prefix_skips = 0
         # Compatibility fields can fall back to requested settings. Keep native evidence separate.
         self.observed_spec_kind: str | None = None
         self.observed_spec_depth: int | None = None
@@ -1618,23 +1626,38 @@ class EngineWorker:
             prompt_ids = [0]
         stop_s = " ".join(str(s) for s in stop_ids)
         # Pipeline R + F + G in ONE single pipe write (zero intermediate IPC round-trips before TTFT!).
+        # --prefix-cache: skip R when this prompt starts with the previous one, so the
+        # engine can restore the retained slot state and evaluate only the delta.
+        skip_r = (
+            self.prefix_cache
+            and self._state_clean
+            and len(prompt_ids) >= len(self._last_prompt)
+            and prompt_ids[: len(self._last_prompt)] == self._last_prompt
+        )
         req_wire = (
-            "R\nF "
+            ("" if skip_r else "R\n") + "F "
             + " ".join(str(t) for t in prompt_ids)
             + f"\nG {max_tokens}"
             + (f" {stop_s}" if stop_s else "")
             + "\n"
         ).encode("ascii")
         with self.lock:
+            self._state_clean = False
             self._write_all(req_wire)
-            ok = self._readline_bytes().decode("ascii", errors="replace").strip()
-            if ok != "@@OK":
-                self._drain_request(f_pending=True)
-                raise RuntimeError(f"b70_engine reset failed: {ok!r}")
-            fed = self._readline_bytes().decode("ascii", errors="replace").strip()
+            first = self._readline_bytes().decode("ascii", errors="replace").strip()
+            if skip_r:
+                ok = fed = first  # no R sent: the first reply is the @@FED line
+            else:
+                ok = first
+                if ok != "@@OK":
+                    self._drain_request(f_pending=True)
+                    raise RuntimeError(f"b70_engine reset failed: {ok!r}")
+                fed = self._readline_bytes().decode("ascii", errors="replace").strip()
             if not fed.startswith("@@FED"):
                 self._drain_request(f_pending=False)
-                raise RuntimeError(f"Unexpected prefill reply: {fed}")
+                raise RuntimeError(f"Unexpected prefill reply: {fed!r}")
+            if skip_r:
+                self.prefix_skips += 1
 
             if on_prefill is not None:
                 on_prefill(fed_cached_tokens(fed, len(prompt_ids)))
@@ -1673,6 +1696,8 @@ class EngineWorker:
             if client_err is not None:
                 raise client_err
             finish_reason = "stop" if saw_eos else ("length" if gen_n >= max_tokens else "stop")
+            self._last_prompt = list(prompt_ids)
+            self._state_clean = True
             return gen_n, finish_reason
 
     def generate(
@@ -2166,6 +2191,7 @@ def _spawn_replicas(
     draft: str = "",
     vision: str = "",
     mtp_weights: str | None = None,
+    prefix_cache: bool = False,
 ) -> ReplicaPool:
     def _build_one(idx: int, cspec: str) -> ReplicaWorker:
         first_card = int(cspec.split(",")[0]) if cspec.split(",")[0].isdigit() else 0
@@ -2193,6 +2219,7 @@ def _spawn_replicas(
             p2p=p2p,
             draft=draft,
             vision=vision,
+            prefix_cache=prefix_cache,
         )
         try:
             sched = ContinuousBatchScheduler(eng) if eng.slots > 1 else None
@@ -2265,6 +2292,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--mtp-tau", type=float, default=None, help="Adaptive MTP per-step confidence threshold tau")
     ap.add_argument("--mtp-tau-cum", type=float, default=None, help="Adaptive MTP cumulative confidence threshold tau_cum")
     ap.add_argument("--slots", type=int, default=1, help="Wide-batch slot count 1..64 (>1 enables continuous wide-batching)")
+    ap.add_argument("--prefix-cache", action="store_true",
+                    help="Single-slot only: skip the engine reset when a prompt starts with the "
+                         "previous one, so the engine restores the retained prefix KV and "
+                         "evaluates only the delta (agentic sessions re-prefill far less)")
     ap.add_argument("--dflash", default="", help="Native Qwen4 DFlash-2 drafter directory (qwen4exp; --slots 1..8, no --mtp > 0)")
     ap.add_argument("--dflash-spec", "--spec", dest="dflash_spec", type=int, default=7,
                     help="DFlash-2 maximum drafts per step 1..7 for --dflash (Qwen4) or --draft (Inkling-2) (default 7)")
@@ -2770,6 +2801,7 @@ def main(argv: list[str] | None = None) -> int:
         p2p=args.p2p,
         draft=args.draft,
         vision=args.vision,
+        prefix_cache=args.prefix_cache,
     )
 
     with ExitStack() as resources:
