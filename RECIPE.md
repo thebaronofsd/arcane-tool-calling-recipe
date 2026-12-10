@@ -331,6 +331,38 @@ tarball) with `B70_HOST_CACHE_MB=4096`, `--slots 1`, `--kv q8_0`,
 `--mode balanced`, mtp left at engine default. Rollback:
 `~/bin/relaunch-arcane-gpu0.sh.bak-v12-20261210` (v1.2 + this wrapper).
 
+### Benchmarks vs. the v1.2 baseline (same harnesses, both runs 0 errors)
+
+**BFCL v1** (1,000 rows, 4 splits; `bfcl_results_v15_native.json` vs `bfcl_results_run1.json`):
+
+| split | v1.2 name/args | v1.5 native name/args | Δ both_acc |
+|---|---|---|---|
+| simple | 58.2% / 37.2% | 71.0% / 48.5% | **+11.3 pp** |
+| multiple | 54.0% / 34.0% | 60.5% / 37.0% | +3.0 pp |
+| parallel | 34.0% / 0.0% | 36.0% / 31.0% | +31.0 pp* |
+| parallel_multiple | 38.0% / 14.5% | 24.0% / 15.0% | −7.5 pp* |
+
+\* Older-run caveat: the v1.2 parallel/parallel_multiple rows predate the repo's
+parallel-scoring fix (`bfcl_results_parallel_fixed.json`); treat those two deltas
+with caution. simple/multiple deltas are solid. Median per-call latency:
+3.5–6.0 s (v1.2: 9.4–19.1 s) — HostPrefixCache + MTP=2.
+
+Leak analysis (empty `pred` + markup in content): v1.5 native leaked 124 rows vs
+v1.2's 31 — the parser gap above, at scale (upstream issue #278). But the model's
+no-call rate fell 379 → 169 rows: the native template rendering makes the model
+emit tool calls far more reliably, so accuracy nets UP on 3 of 4 splits despite
+the weaker parser. `parallel_multiple` (multi-call turns) is the weak spot:
+name-set match 24% vs 38%.
+
+**Terminal-Bench**: the model card's "Terminal Bench 4.1" is the Artificial
+Analysis eval name; the registry's `terminal-bench-core` versions are
+head/0.1.0/0.1.1, and the Dec-9 baseline (33/80 = 41.2%) used
+`terminal-bench-core==0.1.1` — the rerun uses the identical dataset (run id
+`arcane-qwen4-v15-native-r2`), so results are directly comparable. Container
+runtime note: b70s has no docker daemon; podman's socket is the provider
+(`DOCKER_HOST=unix:///run/user/<uid>/podman/podman.sock`) — a rerun without it
+fails 0/80 on the missing docker.sock.
+
 **Measured (same 22,334-token probe harness, before/after):**
 
 | metric | v1.2 + wrapper (before) | v1.5 native + cache (after) |
