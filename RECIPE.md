@@ -90,7 +90,17 @@ AST 85.77. Our stack (UD-Q4_K_XL quantization + 2048-ctx clamp during BFCL + exa
 scoring) lands below that; the parser/serving layer itself is verified green (battery +
 unit tests), and the residual gap is model behavior under quantization.
 
-### Terminal-Bench
+### Terminal-Bench (terminal-bench-core 0.1.1, 80 tasks, Terminus2 agent)
 
-(pending — run in progress; model-card anchor: Terminal Bench 4.1 = 21.2% for
-Qwen4-35B-A3B per the official card chart, sourced from Artificial Analysis.)
+**33/80 resolved = 41.25%** — vs the model-card anchor of **Terminal Bench 4.1 = 21.2%**
+for Qwen4-35B-A3B (official card chart, sourced from Artificial Analysis). Nearly 2× the
+published rate, with three caveats: (1) different task set/version (our `terminal-bench-core`
+0.1.1 vs AA's "TB 4.1"), so the comparison is directional; (2) Terminus2 + quantized local
+serving vs official serving; (3) **32 of the 47 unresolved tasks were `agent_timeout`** —
+the `--slots 1` single-slot serving (serialized LLM calls, ~11.5 min median task wall time,
+13.3 h serialized) exhausted agent time budgets. Only 9 were genuine finish-but-tests-fail;
+5 were LLM-interaction errors, 1 parse error. The model's true capability is therefore
+*higher* than 41.25% under faster serving or larger timeout budgets.
+
+Run stats: 2,745,030 input / 81,388 output tokens; max task wall 39.4 min; ~3.3 h at
+4-way concurrency. Smoke test (hello-world) passed before the full run.
