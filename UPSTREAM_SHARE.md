@@ -49,3 +49,11 @@ Measured on arcane-v1.2-universal, Qwen4-35B-A3B UD-Q4_K_XL, single-slot q8_0/mt
   `needs_reset` instead of silently re-evaluating.
 
 Full measurements + repro: RECIPE.md §10, commit `046a0db`.
+
+## v2.0-universal field receipt (2026-12-14)
+
+Upstream issue filed with our paired v1.5-vs-v2.0 Terminal-Bench data (45-task pre-registered subset, both community quants), timeout fingerprint (blind-maze-easy / build-tcc-qemu reproduce on both quants), mtp3-adaptive flat result, qwen4exp wide-slot 2048 clamp question, and the swift-export tensor-contract ask (missing linear_attn.in_proj_qkv.q_pack):
+
+**steveseguin/b70-optimization-lab#441** — https://github.com/steveseguin/b70-optimization-lab/issues/441
+
+Prod lane after this report: v2.0 + XeBit4 HF, HostPrefixCache on (7.1s -> 0.06s warm 16k TTFT).
